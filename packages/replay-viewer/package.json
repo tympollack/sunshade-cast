@@ -1,0 +1,15 @@
+{
+  "name": "@digitalcanopy/replay-viewer",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/replay-viewer.js",
+  "types": "./src/index.ts",
+  "exports": { ".": { "types": "./src/index.ts", "import": "./dist/replay-viewer.js" } },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "check:budget": "node scripts/check-budget.mjs"
+  },
+  "devDependencies": { "esbuild": "^0.24.2", "typescript": "^5.7.2" }
+}

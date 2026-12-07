@@ -1,0 +1,34 @@
+{
+  "name": "sunshade-cast",
+  "version": "0.1.0",
+  "private": true,
+  "description": "cast.sunshade.icu \u00e2\u20ac\u201d Guest Caster Console, OBS overlays, RTMP relay, and replay viewer",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev:web": "npm --workspace=apps/cast-web run dev",
+    "dev:relay": "npm --workspace=apps/rtmp-relay run dev",
+    "build": "set -e; npm --workspace=packages/cast-core run build ; npm --workspace=packages/replay-viewer run build ; npm --workspace=apps/rtmp-relay run build ; npm --workspace=apps/cast-web run build",
+    "typecheck": "set -e; npm --workspace=packages/cast-core run typecheck ; npm --workspace=packages/replay-viewer run typecheck ; npm --workspace=apps/rtmp-relay run typecheck ; npm --workspace=apps/cast-web run typecheck",
+    "check:replay-budget": "npm --workspace=packages/replay-viewer run check:budget",
+    "test": "vitest run",
+    "test:unit": "vitest run",
+    "test:watch": "vitest",
+    "test:db": "vitest run --config vitest.integration.config.ts",
+    "test:all": "set -e; npm run test:unit ; npm run test:db",
+    "seed:mock": "tsx scripts/seed-mock.ts"
+  },
+  "engines": {
+    "node": ">=22.0.0",
+    "npm": ">=10.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "esbuild": "^0.24.2",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vitest": "^3.0.5"
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "magic": "SCRP",
+  "version": 1,
+  "clipId": "22222222-2222-4222-8222-222222222222",
+  "frameCount": 90,
+  "durationMs": 3000,
+  "width": 640,
+  "height": 360,
+  "codec": "rgba8-frames",
+  "createdAt": "2026-12-07T20:31:00.000Z"
+}
