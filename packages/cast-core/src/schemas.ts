@@ -14,7 +14,7 @@ export const broadcastChannelSchema = z.object({
   status: broadcastChannelStatusSchema,
   twitch_channel: z.string().min(1).max(120).nullable(),
   stream_key_vault_path: z.string().min(1).nullable(),
-  overlay_state: z.record(z.unknown()).default({}),
+  overlay_state: z.record(z.string(), z.unknown()).default({}),
   created_at: isoTimestampSchema,
   updated_at: isoTimestampSchema,
 });
@@ -28,7 +28,7 @@ export const broadcastSessionSchema = z.object({
   started_at: isoTimestampSchema,
   ended_at: isoTimestampSchema.nullable(),
   viewer_count: z.number().int().min(0).default(0),
-  telemetry: z.record(z.unknown()).default({}),
+  telemetry: z.record(z.string(), z.unknown()).default({}),
   created_at: isoTimestampSchema,
   updated_at: isoTimestampSchema,
 });
@@ -58,7 +58,7 @@ export const broadcastClipSchema = z.object({
   duration_ms: z.number().int().positive().max(10 * 60 * 1000),
   replay_key: z.string().min(1),
   replay_url: z.string().url().nullable(),
-  metadata: z.record(z.unknown()).default({}),
+  metadata: z.record(z.string(), z.unknown()).default({}),
   created_at: isoTimestampSchema,
 });
 export type BroadcastClip = z.infer<typeof broadcastClipSchema>;
@@ -67,7 +67,7 @@ export const overlayStateSchema = z.object({
   app_id: z.string().min(1).max(80).regex(/^[a-z0-9][a-z0-9-]*$/),
   revision: z.number().int().min(0),
   updated_at: isoTimestampSchema,
-  payload: z.record(z.unknown()),
+  payload: z.record(z.string(), z.unknown()),
   presence: creatorPresenceTrackSchema.nullable().default(null),
 });
 export type OverlayState = z.infer<typeof overlayStateSchema>;
@@ -78,7 +78,7 @@ export const telemetryPacketSchema = z.object({
   sequence: z.number().int().min(0),
   timestamp: isoTimestampSchema,
   kind: z.enum(['overlay_state', 'presence', 'clip_marker', 'game_event']),
-  payload: z.record(z.unknown()),
+  payload: z.record(z.string(), z.unknown()),
 });
 export type TelemetryPacket = z.infer<typeof telemetryPacketSchema>;
 
@@ -94,6 +94,6 @@ export const clipRegistrationRequestSchema = z.object({
   durationMs: z.number().int().positive().max(10 * 60 * 1000),
   replayKey: z.string().min(1),
   sessionId: uuidSchema.nullish(),
-  metadata: z.record(z.unknown()).default({}),
+  metadata: z.record(z.string(), z.unknown()).default({}),
 });
 export type ClipRegistrationRequest = z.infer<typeof clipRegistrationRequestSchema>;
