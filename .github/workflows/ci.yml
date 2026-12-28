@@ -29,6 +29,9 @@ jobs:
       - name: Typecheck all workspaces
         run: npm run typecheck
 
+      - name: Lint
+        run: npm run lint
+
       - name: Run fast unit tests
         run: npm test
 
