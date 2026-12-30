@@ -6,6 +6,7 @@ export interface RelayChannelRow {
   status: 'offline' | 'starting' | 'live' | 'degraded' | 'error' | 'archived';
   twitch_channel: string | null;
   stream_key_vault_path: string | null;
+  ingest_input_url?: string | null;
 }
 
 export function createRelaySupabaseClient(): SupabaseClient {
@@ -42,4 +43,22 @@ export async function updateChannelStatus(
 
   if (error) throw new Error(`Unable to update channel status: ${error.message}`);
   if (!data || data.length === 0) throw new Error('Unable to update channel status: channel was not found.');
+}
+
+/**
+ * Resolves an encrypted RTMP stream key from Vault via a service-role RPC seam.
+ * Callers must NEVER log the returned string.
+ */
+export async function resolveChannelStreamKey(supabase: SupabaseClient, vaultPath: string): Promise<string | null> {
+  if (!vaultPath.trim()) return null;
+  const { data, error } = await supabase.schema('broadcast').rpc('resolve_stream_key', { p_vault_path: vaultPath });
+  if (error) throw new Error(`Unable to resolve channel stream key: ${error.message}`);
+  return typeof data === 'string' && data.trim().length > 0 ? data.trim() : null;
+}
+
+/**
+ * Constructs a Twitch RTMP ingest URL from a resolved stream key without ever logging it.
+ */
+export function buildTwitchRtmpUrl(streamKey: string, ingestBaseUrl = process.env.TWITCH_RTMP_INGEST_URL || 'rtmp://live.twitch.tv/app'): string {
+  return `${ingestBaseUrl.replace(/\/$/, '')}/${streamKey}`;
 }
