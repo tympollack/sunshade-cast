@@ -3,9 +3,11 @@ import { deriveOverlaySessionToken, hashInviteToken } from '@digitalcanopy/cast-
 import {
   authorizeConsoleAccess,
   authorizeGuestCasterForChannel,
+  authorizeOverlayOrConsoleRead,
   authorizeOverlayReadOnly,
   authorizeProducerForChannel,
   extractInviteToken,
+  getGuestInviteCookieName,
   type ChannelAuthRow,
   type GuestCasterAuthRow,
 } from '@cast-web/lib/authGuard';
@@ -51,6 +53,15 @@ describe('cast-web auth guards', () => {
       getChannelBySlug: async () => ({ data: CHANNEL, error: null }),
     });
     expect(outsider).toMatchObject({ ok: false, status: 403 });
+
+    const forgedUserMeta = await authorizeProducerForChannel(req, 'tenant-zero', {
+      getProducerUser: async () => ({
+        user: { id: 'attacker-user', user_metadata: { tenant_id: CHANNEL.tenant_id, tenant_ids: [CHANNEL.tenant_id] } },
+        error: null,
+      }),
+      getChannelBySlug: async () => ({ data: CHANNEL, error: null }),
+    });
+    expect(forgedUserMeta).toMatchObject({ ok: false, status: 403 });
   });
 
   it('returns 401 when producer is unauthenticated', async () => {
@@ -70,6 +81,66 @@ describe('cast-web auth guards', () => {
     expect(
       extractInviteToken(new Request('https://cast-stag.sunshade.icu/console/a', { headers: { cookie: 'foo=bar; cast_guest_invite=ctoken' } })),
     ).toBe('ctoken');
+    const scopedName = getGuestInviteCookieName('tenant-zero');
+    expect(
+      extractInviteToken(
+        new Request('https://cast-stag.sunshade.icu/api/channels/tenant-zero/overlay', {
+          headers: { cookie: `${scopedName}=scoped_token_123` },
+        }),
+        'tenant-zero',
+      ),
+    ).toBe('scoped_token_123');
+    expect(
+      extractInviteToken(
+        new Request('https://cast-stag.sunshade.icu/api/channels/other-channel/overlay', {
+          headers: { cookie: `${scopedName}=scoped_token_123` },
+        }),
+        'other-channel',
+      ),
+    ).toBeNull();
+  });
+
+  it('authorizes server-mediated overlay/console reads for guest cookie, OBS token, and producer', async () => {
+    const hash = await hashInviteToken(VALID_TOKEN);
+    const scopedName = getGuestInviteCookieName('tenant-zero');
+    const guestRead = await authorizeOverlayOrConsoleRead(
+      new Request('https://cast-stag.sunshade.icu/api/channels/tenant-zero/overlay/stream', {
+        headers: { cookie: `${scopedName}=${VALID_TOKEN}` },
+      }),
+      'tenant-zero',
+      {
+        now: NOW,
+        getChannelBySlug: async () => ({ data: CHANNEL, error: null }),
+        getGuestByHash: async () => ({
+          data: {
+            id: '44444444-4444-4444-8444-444444444444',
+            channel_id: CHANNEL.id,
+            invite_token_hash: hash,
+            expires_at: FUTURE,
+            revoked_at: null,
+            permissions: ['overlay_control'],
+          },
+          error: null,
+        }),
+      },
+    );
+    expect(guestRead).toMatchObject({ ok: true, mode: 'guest' });
+
+    const secret = 'overlay_hmac_test_secret_value';
+    const token = await deriveOverlaySessionToken('tenant-zero', 'sess-99', secret);
+    const obsRead = await authorizeOverlayOrConsoleRead(
+      new Request(`https://cast-stag.sunshade.icu/api/channels/tenant-zero/overlay/stream?mode=overlay&session=sess-99&token=${token}`),
+      'tenant-zero',
+      { overlayTokenSecret: secret },
+    );
+    expect(obsRead).toEqual({ ok: true, mode: 'overlay_readonly', channelSlug: 'tenant-zero', sessionId: 'sess-99' });
+
+    const obsBad = await authorizeOverlayOrConsoleRead(
+      new Request('https://cast-stag.sunshade.icu/api/channels/tenant-zero/overlay/stream?mode=overlay&session=sess-99&token=bad'),
+      'tenant-zero',
+      { overlayTokenSecret: secret },
+    );
+    expect(obsBad).toMatchObject({ ok: false, status: 401 });
   });
 
   it('validates guest invite tokens and rejects expired, revoked, mismatched, and under-privileged invites', async () => {

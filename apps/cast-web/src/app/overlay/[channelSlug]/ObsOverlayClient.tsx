@@ -6,7 +6,6 @@ import {
   routeOverlayStateByAppId,
   type NormalizedOverlayView,
 } from '@digitalcanopy/cast-core';
-import { createSupabaseBrowserClient } from '../../../lib/supabaseBrowser';
 import { castTokens } from '../../../lib/tokens';
 
 interface ObsOverlayClientProps {
@@ -28,61 +27,33 @@ export function ObsOverlayClient({ channelSlug }: ObsOverlayClientProps) {
   }, []);
 
   useEffect(() => {
-    let active = true;
-    let cleanup: (() => void) | null = null;
-
     function applyState(raw: unknown) {
       const parsed = overlayStateSchema.safeParse(raw);
       if (!parsed.success) return;
       setView(routeOverlayStateByAppId(parsed.data));
     }
 
-    async function subscribe() {
+    const params = new URLSearchParams(window.location.search);
+    params.set('mode', 'overlay');
+    const streamUrl = `/api/channels/${encodeURIComponent(channelSlug)}/overlay/stream?${params.toString()}`;
+    const source = new EventSource(streamUrl);
+
+    const handlePayload = (event: MessageEvent<string>) => {
       try {
-        const supabase = createSupabaseBrowserClient();
-        const { data: channel, error } = await supabase
-          .schema('broadcast')
-          .from('channels')
-          .select('id,overlay_state')
-          .eq('slug', channelSlug)
-          .maybeSingle();
-
-        if (!active || error || !channel) return;
-        const channelId = String(channel.id);
-        if (channel.overlay_state) applyState(channel.overlay_state);
-
-        const rt = supabase
-          .channel(`overlay:${channelId}`)
-          .on(
-            'postgres_changes',
-            { event: 'UPDATE', schema: 'broadcast', table: 'channels', filter: `id=eq.${channelId}` },
-            (payload) => {
-              const next = (payload.new as { overlay_state?: unknown } | undefined)?.overlay_state;
-              if (next) applyState(next);
-            },
-          )
-          .on(
-            'postgres_changes',
-            { event: '*', schema: 'broadcast', table: 'sessions', filter: `channel_id=eq.${channelId}` },
-            (payload) => {
-              const telemetry = (payload.new as { telemetry?: { overlay_state?: unknown } } | undefined)?.telemetry;
-              if (telemetry?.overlay_state) applyState(telemetry.overlay_state);
-            },
-          )
-          .subscribe();
-
-        cleanup = () => {
-          void supabase.removeChannel(rt);
-        };
+        const parsed = JSON.parse(event.data) as { overlayState?: unknown };
+        if (parsed.overlayState) applyState(parsed.overlayState);
       } catch {
-        // Stay transparent when Supabase env is unavailable in OBS preview.
+        // Ignore malformed SSE message frames.
       }
-    }
+    };
 
-    void subscribe();
+    source.addEventListener('snapshot', handlePayload as EventListener);
+    source.addEventListener('overlay', handlePayload as EventListener);
+
     return () => {
-      active = false;
-      cleanup?.();
+      source.removeEventListener('snapshot', handlePayload as EventListener);
+      source.removeEventListener('overlay', handlePayload as EventListener);
+      source.close();
     };
   }, [channelSlug]);
 

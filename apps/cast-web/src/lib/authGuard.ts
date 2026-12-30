@@ -15,6 +15,10 @@ export const GUEST_INVITE_COOKIE = 'cast_guest_invite';
 export const GUEST_INVITE_HEADER = 'x-cast-invite-token';
 export const OVERLAY_TOKEN_HEADER = 'x-overlay-token';
 
+export function getGuestInviteCookieName(channelSlug: string): string {
+  return `${GUEST_INVITE_COOKIE}_${channelSlug.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+}
+
 export type GuestPermission = 'overlay_control' | 'clip_create' | 'presence_control';
 
 export interface AuthUserLike {
@@ -53,22 +57,28 @@ export type OverlayAuthResult =
   | { ok: true; mode: 'overlay_readonly'; channelSlug: string; sessionId: string | null }
   | { ok: false; status: 401 | 403; error: string };
 
+export type OverlayOrConsoleReadResult = ConsoleAuthResult | OverlayAuthResult;
+
 export interface AuthGuardDeps {
   getProducerUser?: () => Promise<{ user: AuthUserLike | null; error: { message: string } | null }>;
   getChannelBySlug?: (slug: string) => Promise<{ data: ChannelAuthRow | null; error: { message: string } | null }>;
   getGuestByHash?: (channelId: string, tokenHash: string) => Promise<{ data: GuestCasterAuthRow | null; error: { message: string } | null }>;
+  overlayTokenSecret?: string | undefined;
   now?: Date;
 }
 
-function requiredPublicEnv(name: 'NEXT_PUBLIC_SUPABASE_URL' | 'NEXT_PUBLIC_SUPABASE_ANON_KEY'): string {
-  const value = process.env[name];
-  if (!value) throw new Error(`${name} is required.`);
-  return value;
+function requiredPublicSupabase(): { url: string; anonKey: string } {
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  if (!url) throw new Error('NEXT_PUBLIC_SUPABASE_URL is required.');
+  if (!anonKey) throw new Error('NEXT_PUBLIC_SUPABASE_ANON_KEY is required.');
+  return { url, anonKey };
 }
 
 export function createProducerMiddlewareClient(request: NextRequest) {
   let response = NextResponse.next({ request });
-  const supabase = createServerClient(requiredPublicEnv('NEXT_PUBLIC_SUPABASE_URL'), requiredPublicEnv('NEXT_PUBLIC_SUPABASE_ANON_KEY'), {
+  const { url, anonKey } = requiredPublicSupabase();
+  const supabase = createServerClient(url, anonKey, {
     cookieOptions: getSharedCookieOptions(request.nextUrl.hostname),
     cookies: {
       getAll() {
@@ -105,28 +115,34 @@ function readCookieValue(request: Request, name: string): string | null {
   return null;
 }
 
-export function extractInviteToken(request: NextRequest | Request): string | null {
+export function extractInviteToken(request: NextRequest | Request, channelSlug?: string): string | null {
   const url = 'nextUrl' in request ? request.nextUrl : new URL(request.url);
   const queryToken = url.searchParams.get('invite')?.trim();
   if (queryToken) return queryToken;
   const headerToken = request.headers.get(GUEST_INVITE_HEADER)?.trim();
   if (headerToken) return headerToken;
-  const cookieToken = readCookieValue(request, GUEST_INVITE_COOKIE)?.trim();
-  return cookieToken || null;
+  if (channelSlug) {
+    const scopedCookie = readCookieValue(request, getGuestInviteCookieName(channelSlug))?.trim();
+    if (scopedCookie) return scopedCookie;
+  }
+  const legacyCookie = readCookieValue(request, GUEST_INVITE_COOKIE)?.trim();
+  return legacyCookie || null;
 }
 
+/**
+ * Only trust server-controlled `app_metadata` for tenant membership.
+ * Never read `user_metadata`, which authenticated users can edit directly.
+ */
 function getUserTenantIds(user: AuthUserLike): string[] {
   const candidates: string[] = [];
-  const meta = [user.app_metadata, user.user_metadata];
-  for (const source of meta) {
-    if (!source) continue;
-    const single = source.tenant_id;
-    if (typeof single === 'string' && single.trim()) candidates.push(single.trim());
-    const list = source.tenant_ids;
-    if (Array.isArray(list)) {
-      for (const entry of list) {
-        if (typeof entry === 'string' && entry.trim()) candidates.push(entry.trim());
-      }
+  const source = user.app_metadata;
+  if (!source) return candidates;
+  const single = source.tenant_id;
+  if (typeof single === 'string' && single.trim()) candidates.push(single.trim());
+  const list = source.tenant_ids;
+  if (Array.isArray(list)) {
+    for (const entry of list) {
+      if (typeof entry === 'string' && entry.trim()) candidates.push(entry.trim());
     }
   }
   return candidates;
@@ -172,9 +188,10 @@ async function getDefaultProducerUser(request: Request) {
       const idx = part.indexOf('=');
       return { name: idx > 0 ? part.slice(0, idx) : part, value: idx > 0 ? decodeURIComponent(part.slice(idx + 1)) : '' };
     });
-  const url = new URL(request.url);
-  const supabase = createServerClient(requiredPublicEnv('NEXT_PUBLIC_SUPABASE_URL'), requiredPublicEnv('NEXT_PUBLIC_SUPABASE_ANON_KEY'), {
-    cookieOptions: getSharedCookieOptions(url.hostname),
+  const requestUrl = new URL(request.url);
+  const { url, anonKey } = requiredPublicSupabase();
+  const supabase = createServerClient(url, anonKey, {
+    cookieOptions: getSharedCookieOptions(requestUrl.hostname),
     cookies: {
       getAll() {
         return pairs;
@@ -235,7 +252,7 @@ export async function authorizeGuestCasterForChannel(
   requiredPermission?: GuestPermission,
   deps: AuthGuardDeps = {},
 ): Promise<GuestAuthResult> {
-  const token = extractInviteToken(request);
+  const token = extractInviteToken(request, channelSlug);
   if (!token) {
     return { ok: false, status: 401, reason: 'missing_token', error: 'Guest caster invite token is required.' };
   }
@@ -318,7 +335,7 @@ export async function authorizeConsoleAccess(
   requiredPermission?: GuestPermission,
   deps: AuthGuardDeps = {},
 ): Promise<ConsoleAuthResult> {
-  if (extractInviteToken(request) !== null) {
+  if (extractInviteToken(request, channelSlug) !== null) {
     return authorizeGuestCasterForChannel(request, channelSlug, requiredPermission, deps);
   }
   return authorizeProducerForChannel(request, channelSlug, deps);
@@ -354,4 +371,28 @@ export async function authorizeOverlayReadOnly(
   }
 
   return { ok: true, mode: 'overlay_readonly', channelSlug, sessionId };
+}
+
+/**
+ * Authorizes server-mediated overlay snapshot and SSE stream reads for producers,
+ * guest casters (via channel-scoped HttpOnly cookie or header/query), and OBS viewers.
+ */
+export async function authorizeOverlayOrConsoleRead(
+  request: NextRequest | Request,
+  channelSlug: string,
+  deps: AuthGuardDeps = {},
+): Promise<OverlayOrConsoleReadResult> {
+  if (extractInviteToken(request, channelSlug) !== null) {
+    return authorizeGuestCasterForChannel(request, channelSlug, undefined, deps);
+  }
+  const url = 'nextUrl' in request ? request.nextUrl : new URL(request.url);
+  const hasOverlaySignal =
+    Boolean(url.searchParams.get('token')) ||
+    Boolean(request.headers.get(OVERLAY_TOKEN_HEADER)) ||
+    url.searchParams.get('mode') === 'overlay';
+  if (hasOverlaySignal) {
+    const secret = deps.overlayTokenSecret !== undefined ? deps.overlayTokenSecret : process.env.OVERLAY_TOKEN_SECRET;
+    return authorizeOverlayReadOnly(request, channelSlug, secret);
+  }
+  return authorizeProducerForChannel(request, channelSlug, deps);
 }

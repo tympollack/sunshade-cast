@@ -37,6 +37,7 @@ export interface RelayTelemetry {
 }
 
 export type RelayChannelStatus = 'live' | 'degraded' | 'offline';
+export type RelayStopReason = 'removed' | 'replace' | 'shutdown' | 'manual';
 
 export interface SpawnedRelayProcess {
   stdout: Readable;
@@ -255,13 +256,15 @@ export class RelayManager {
     const wanted = new Map(targets.map((target) => [target.channelId, target]));
     for (const [channelId, state] of this.states) {
       const next = wanted.get(channelId);
-      if (!next) this.stopTarget(channelId);
-      else if (
+      if (!next) {
+        // Channel became ineligible (e.g. archived/paused upstream); stop without overwriting its DB status.
+        this.stopTarget(channelId, 'removed');
+      } else if (
         next.inputUrl !== state.target.inputUrl ||
         next.outputUrl !== state.target.outputUrl ||
         next.mode !== state.target.mode
       ) {
-        this.stopTarget(channelId);
+        this.stopTarget(channelId, 'replace');
         this.startTarget(next);
       }
     }
@@ -353,7 +356,7 @@ export class RelayManager {
     return Math.min(this.maxBackoffMs, this.baseBackoffMs * 2 ** Math.max(0, attempt - 1));
   }
 
-  stopTarget(channelId: string): void {
+  stopTarget(channelId: string, reason: RelayStopReason = 'manual'): void {
     const state = this.states.get(channelId);
     if (!state) return;
     state.stopping = true;
@@ -367,13 +370,17 @@ export class RelayManager {
       clearTimeout(state.killTimer);
       state.killTimer = null;
     }
-    this.reportStatus(state, 'offline');
+    // Only explicit manual stops transition the channel to `offline`; archive/replace/shutdown
+    // leave the desired DB status intact so restarts and archives behave cleanly.
+    if (reason === 'manual') {
+      this.reportStatus(state, 'offline');
+    }
     this.states.delete(channelId);
     this.clearWatchdogIfIdle();
   }
 
-  stopAll(): void {
-    for (const channelId of [...this.states.keys()]) this.stopTarget(channelId);
+  stopAll(reason: RelayStopReason = 'shutdown'): void {
+    for (const channelId of [...this.states.keys()]) this.stopTarget(channelId, reason);
     this.clearWatchdogIfIdle();
   }
 

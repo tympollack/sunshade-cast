@@ -1,8 +1,8 @@
 import { createLogger } from '@digitalcanopy/cast-core';
 import { startHealthServer } from './healthServer.js';
-import { RelayManager, type RelayTarget } from './relayManager.js';
+import { RelayManager } from './relayManager.js';
 import {
-  buildTwitchRtmpUrl,
+  buildRelayTargets,
   createRelaySupabaseClient,
   fetchRelayChannels,
   resolveChannelStreamKey,
@@ -38,22 +38,15 @@ async function pollRelayChannels(): Promise<void> {
     const channels = await fetchRelayChannels(supabase);
     logger.info('relay channel poll completed', { channelCount: channels.length });
 
-    const targets: RelayTarget[] = [];
-    for (const channel of channels) {
-      if (!channel.stream_key_vault_path) continue;
-      try {
-        const streamKey = await resolveChannelStreamKey(supabase, channel.stream_key_vault_path);
-        if (!streamKey) continue;
-        const outputUrl = buildTwitchRtmpUrl(streamKey);
-        targets.push(
-          channel.ingest_input_url
-            ? { channelId: channel.id, slug: channel.slug, inputUrl: channel.ingest_input_url, outputUrl, mode: 'live' }
-            : { channelId: channel.id, slug: channel.slug, outputUrl, mode: 'slate' },
-        );
-      } catch (error) {
-        logger.warn('stream key resolution unavailable for channel', { channelId: channel.id, slug: channel.slug, error });
-      }
-    }
+    const targets = await buildRelayTargets(
+      channels,
+      (vaultPath) => resolveChannelStreamKey(supabase, vaultPath),
+      {
+        onResolutionError: (channel, error) => {
+          logger.warn('stream key resolution unavailable for channel', { channelId: channel.id, slug: channel.slug, error });
+        },
+      },
+    );
 
     if (targets.length > 0 || channels.length === 0) {
       relayManager.syncTargets(targets);
@@ -69,7 +62,7 @@ void pollRelayChannels();
 function shutdown(signal: string): void {
   logger.info('shutdown requested', { signal });
   clearInterval(pollTimer);
-  relayManager.stopAll();
+  relayManager.stopAll('shutdown');
   server.close(() => process.exit(0));
 }
 

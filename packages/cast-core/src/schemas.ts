@@ -94,6 +94,7 @@ export const clipRegistrationRequestSchema = z.object({
   title: z.string().min(1).max(160),
   durationMs: z.number().int().positive().max(10 * 60 * 1000),
   replayKey: z.string().min(1),
+  replayPayloadBase64: z.string().min(1).optional(),
   sessionId: uuidSchema.nullish(),
   metadata: z.record(z.string(), z.unknown()).default({}),
 });

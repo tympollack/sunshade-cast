@@ -1,13 +1,17 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import {
   overlayStateSchema,
   routeOverlayStateByAppId,
   type NormalizedOverlayView,
   type OverlayState,
 } from '@digitalcanopy/cast-core';
-import { createSupabaseBrowserClient } from '../../../lib/supabaseBrowser';
+import {
+  buildNextOverlayState,
+  extractTickerItems,
+  formatTickerForEditor,
+} from '../../../lib/overlayEditor';
 import { castTokens } from '../../../lib/tokens';
 
 interface InviteSummary {
@@ -32,9 +36,18 @@ interface CasterConsoleClientProps {
   channelSlug: string;
 }
 
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.byteLength; i += 1) {
+    binary += String.fromCharCode(bytes[i] ?? 0);
+  }
+  return btoa(binary);
+}
+
 export function CasterConsoleClient({ channelSlug }: CasterConsoleClientProps) {
   const [connectionState, setConnectionState] = useState<'connecting' | 'live' | 'offline'>('connecting');
   const [channelId, setChannelId] = useState<string | null>(null);
+  const [canonicalOverlay, setCanonicalOverlay] = useState<OverlayState | null>(null);
   const [appId, setAppId] = useState('dart-up');
   const [revision, setRevision] = useState(0);
   const [focusMatchId, setFocusMatchId] = useState('');
@@ -42,19 +55,24 @@ export function CasterConsoleClient({ channelSlug }: CasterConsoleClientProps) {
   const [lowerThirdHeadline, setLowerThirdHeadline] = useState('');
   const [lowerThirdSubline, setLowerThirdSubline] = useState('');
   const [tickerText, setTickerText] = useState('');
+  const [tickerDirty, setTickerDirty] = useState(false);
   const [currentView, setCurrentView] = useState<NormalizedOverlayView | null>(null);
   const [events, setEvents] = useState<TelemetryEventEntry[]>([]);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [clipTitle, setClipTitle] = useState('');
   const [clipDurationSec, setClipDurationSec] = useState(15);
+  const [selectedReplayName, setSelectedReplayName] = useState<string | null>(null);
+  const replayBytesRef = useRef<Uint8Array | null>(null);
   const [invites, setInvites] = useState<InviteSummary[]>([]);
   const [inviteName, setInviteName] = useState('');
   const [latestInviteUrl, setLatestInviteUrl] = useState<string | null>(null);
+  const tickerDirtyRef = useRef(false);
 
   const applyOverlayPayload = useCallback((rawOverlay: unknown, sourceLabel: string) => {
     const parsed = overlayStateSchema.safeParse(rawOverlay);
     if (!parsed.success) return;
     const view = routeOverlayStateByAppId(parsed.data);
+    setCanonicalOverlay(parsed.data);
     setCurrentView(view);
     setAppId(view.appId);
     setRevision(view.revision);
@@ -63,6 +81,10 @@ export function CasterConsoleClient({ channelSlug }: CasterConsoleClientProps) {
       setLowerThirdVisible(view.lowerThird.visible);
       setLowerThirdHeadline(view.lowerThird.headline);
       setLowerThirdSubline(view.lowerThird.subline);
+    }
+    if (!tickerDirtyRef.current) {
+      const items = extractTickerItems(parsed.data.payload);
+      setTickerText(formatTickerForEditor(items));
     }
     const summary = view.drama
       ? `[${view.drama.rating.toUpperCase()}] ${view.drama.reason}`
@@ -109,67 +131,43 @@ export function CasterConsoleClient({ channelSlug }: CasterConsoleClientProps) {
   }, [channelSlug]);
 
   useEffect(() => {
-    let active = true;
-    let cleanup: (() => void) | null = null;
+    const streamUrl = `/api/channels/${encodeURIComponent(channelSlug)}/overlay/stream`;
+    const source = new EventSource(streamUrl);
 
-    async function connect() {
+    const onSnapshot = (event: MessageEvent<string>) => {
       try {
-        const supabase = createSupabaseBrowserClient();
-        const { data: channel, error: channelError } = await supabase
-          .schema('broadcast')
-          .from('channels')
-          .select('id,overlay_state')
-          .eq('slug', channelSlug)
-          .maybeSingle();
-
-        if (!active) return;
-        if (channelError || !channel) {
-          setConnectionState('offline');
-          return;
-        }
-
-        const resolvedId = String(channel.id);
-        setChannelId(resolvedId);
-        if (channel.overlay_state) applyOverlayPayload(channel.overlay_state, 'initial');
-
-        const realtimeChannel = supabase
-          .channel(`console:${resolvedId}`)
-          .on(
-            'postgres_changes',
-            { event: 'UPDATE', schema: 'broadcast', table: 'channels', filter: `id=eq.${resolvedId}` },
-            (payload) => {
-              const next = (payload.new as { overlay_state?: unknown } | undefined)?.overlay_state;
-              if (next) applyOverlayPayload(next, 'channel');
-            },
-          )
-          .on(
-            'postgres_changes',
-            { event: '*', schema: 'broadcast', table: 'sessions', filter: `channel_id=eq.${resolvedId}` },
-            (payload) => {
-              const telemetry = (payload.new as { telemetry?: { overlay_state?: unknown } } | undefined)?.telemetry;
-              if (telemetry?.overlay_state) applyOverlayPayload(telemetry.overlay_state, 'session');
-            },
-          )
-          .subscribe((status) => {
-            if (!active) return;
-            if (status === 'SUBSCRIBED') setConnectionState('live');
-            else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
-              setConnectionState('offline');
-            }
-          });
-
-        cleanup = () => {
-          void supabase.removeChannel(realtimeChannel);
-        };
+        const parsed = JSON.parse(event.data) as { channelId?: string; overlayState?: unknown };
+        if (parsed.channelId) setChannelId(parsed.channelId);
+        if (parsed.overlayState) applyOverlayPayload(parsed.overlayState, 'snapshot');
+        setConnectionState('live');
       } catch {
-        if (active) setConnectionState('offline');
+        // Ignore malformed snapshot events.
       }
-    }
+    };
 
-    void connect();
+    const onOverlay = (event: MessageEvent<string>) => {
+      try {
+        const parsed = JSON.parse(event.data) as { source?: string; overlayState?: unknown };
+        if (parsed.overlayState) applyOverlayPayload(parsed.overlayState, parsed.source ?? 'stream');
+        setConnectionState('live');
+      } catch {
+        // Ignore malformed overlay events.
+      }
+    };
+
+    const onError = () => {
+      setConnectionState('offline');
+    };
+
+    source.addEventListener('snapshot', onSnapshot as EventListener);
+    source.addEventListener('overlay', onOverlay as EventListener);
+    source.addEventListener('error', onError);
+
     return () => {
-      active = false;
-      cleanup?.();
+      source.removeEventListener('snapshot', onSnapshot as EventListener);
+      source.removeEventListener('overlay', onOverlay as EventListener);
+      source.removeEventListener('error', onError);
+      source.close();
     };
   }, [applyOverlayPayload, channelSlug]);
 
@@ -211,30 +209,7 @@ export function CasterConsoleClient({ channelSlug }: CasterConsoleClientProps) {
     [],
   );
 
-  async function publishOverlayState(overrides?: { lowerThirdVisible?: boolean }) {
-    const nextVisible = overrides?.lowerThirdVisible ?? lowerThirdVisible;
-    const nextOverlay: OverlayState = {
-      app_id: appId.trim() || 'dart-up',
-      revision: revision + 1,
-      updated_at: new Date().toISOString(),
-      payload: {
-        ...(currentView?.rawPayload ?? {}),
-        ...(focusMatchId.trim() ? { activeMatchId: focusMatchId.trim() } : {}),
-        lowerThird: {
-          visible: nextVisible,
-          headline: lowerThirdHeadline.trim(),
-          subline: lowerThirdSubline.trim(),
-          accent: castTokens.color.accent,
-        },
-        ticker: tickerText
-          .split('\n')
-          .map((line) => line.trim())
-          .filter(Boolean)
-          .map((label, idx) => ({ id: `ticker-${idx}`, label })),
-      },
-      presence: null,
-    };
-
+  async function submitOverlay(nextOverlay: OverlayState) {
     try {
       const response = await fetch(`/api/channels/${encodeURIComponent(channelSlug)}/overlay`, {
         method: 'POST',
@@ -246,7 +221,8 @@ export function CasterConsoleClient({ channelSlug }: CasterConsoleClientProps) {
         setStatusMessage(body.error ?? 'Failed to publish overlay state.');
         return;
       }
-      setLowerThirdVisible(nextVisible);
+      tickerDirtyRef.current = false;
+      setTickerDirty(false);
       applyOverlayPayload(nextOverlay, 'console');
       setStatusMessage(`Overlay updated (rev ${nextOverlay.revision}).`);
     } catch {
@@ -254,7 +230,52 @@ export function CasterConsoleClient({ channelSlug }: CasterConsoleClientProps) {
     }
   }
 
+  async function publishOverlayControls() {
+    const nextOverlay = buildNextOverlayState(canonicalOverlay, {
+      type: 'save_controls',
+      appId,
+      focusMatchId,
+      lowerThird: {
+        visible: lowerThirdVisible,
+        headline: lowerThirdHeadline.trim(),
+        subline: lowerThirdSubline.trim(),
+        accent: canonicalOverlay?.payload?.lowerThird && typeof (canonicalOverlay.payload.lowerThird as { accent?: unknown }).accent === 'string'
+          ? String((canonicalOverlay.payload.lowerThird as { accent: string }).accent)
+          : castTokens.color.accent,
+      },
+      tickerText,
+      tickerDirty,
+    });
+    await submitOverlay(nextOverlay);
+  }
+
+  async function toggleLowerThirdVisibility() {
+    const nextOverlay = buildNextOverlayState(canonicalOverlay, {
+      type: 'toggle_lower_third',
+      visible: !lowerThirdVisible,
+      defaultAccent: castTokens.color.accent,
+    });
+    await submitOverlay(nextOverlay);
+  }
+
+  async function handleReplayFileChange(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    if (!file) {
+      replayBytesRef.current = null;
+      setSelectedReplayName(null);
+      return;
+    }
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    replayBytesRef.current = bytes;
+    setSelectedReplayName(file.name);
+  }
+
   async function snapReplayClip() {
+    const replayBytes = replayBytesRef.current;
+    if (!replayBytes) {
+      setStatusMessage('Attach a recorded .scrp replay buffer before snapping a clip.');
+      return;
+    }
     const title = clipTitle.trim() || `${channelSlug} highlight`;
     const durationMs = Math.max(1_000, Math.min(600_000, Math.round(clipDurationSec * 1_000)));
     const replayKey = `clips/${channelSlug}/${Date.now()}.scrp`;
@@ -267,18 +288,21 @@ export function CasterConsoleClient({ channelSlug }: CasterConsoleClientProps) {
           title,
           durationMs,
           replayKey,
+          replayPayloadBase64: bytesToBase64(replayBytes),
           metadata: { app_id: appId, focusMatchId: focusMatchId || null },
         }),
       });
       if (!response.ok) {
         const body = (await response.json().catch(() => ({}))) as { error?: string };
-        setStatusMessage(body.error ?? 'Failed to snap replay clip.');
+        setStatusMessage(body.error ?? 'Failed to upload and register replay clip.');
         return;
       }
       setClipTitle('');
-      setStatusMessage(`Replay clip queued (${replayKey}).`);
+      replayBytesRef.current = null;
+      setSelectedReplayName(null);
+      setStatusMessage(`Replay clip uploaded and registered (${replayKey}).`);
     } catch {
-      setStatusMessage('Network error while creating replay clip.');
+      setStatusMessage('Network error while uploading replay clip.');
     }
   }
 
@@ -392,18 +416,24 @@ export function CasterConsoleClient({ channelSlug }: CasterConsoleClientProps) {
             <input value={lowerThirdSubline} onChange={(e) => setLowerThirdSubline(e.target.value)} placeholder="Enter subline" style={{ ...inputStyle, marginTop: 4 }} />
           </label>
           <label style={{ display: 'block', marginBottom: 12, fontSize: 12, color: castTokens.color.textMuted }}>
-            Ticker Lines (one per line)
-            <textarea rows={3} value={tickerText} onChange={(e) => setTickerText(e.target.value)} placeholder="No ticker items configured" style={{ ...inputStyle, marginTop: 4 }} />
+            Ticker Lines (one per line, optional [TAG] prefix)
+            <textarea
+              rows={3}
+              value={tickerText}
+              onChange={(e) => {
+                setTickerText(e.target.value);
+                setTickerDirty(true);
+                tickerDirtyRef.current = true;
+              }}
+              placeholder="No ticker items configured"
+              style={{ ...inputStyle, marginTop: 4 }}
+            />
           </label>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <button type="button" style={buttonStyle} onClick={() => void publishOverlayState()}>
+            <button type="button" style={buttonStyle} onClick={() => void publishOverlayControls()}>
               Push Overlay State
             </button>
-            <button
-              type="button"
-              style={buttonStyle}
-              onClick={() => void publishOverlayState({ lowerThirdVisible: !lowerThirdVisible })}
-            >
+            <button type="button" style={buttonStyle} onClick={() => void toggleLowerThirdVisibility()}>
               {lowerThirdVisible ? 'Hide Lower-Third' : 'Show Lower-Third'}
             </button>
           </div>
@@ -457,7 +487,7 @@ export function CasterConsoleClient({ channelSlug }: CasterConsoleClientProps) {
             Clip Title
             <input value={clipTitle} onChange={(e) => setClipTitle(e.target.value)} placeholder="Highlight title" style={{ ...inputStyle, marginTop: 4 }} />
           </label>
-          <label style={{ display: 'block', marginBottom: 12, fontSize: 12, color: castTokens.color.textMuted }}>
+          <label style={{ display: 'block', marginBottom: 10, fontSize: 12, color: castTokens.color.textMuted }}>
             Duration (seconds)
             <input
               type="number"
@@ -468,8 +498,15 @@ export function CasterConsoleClient({ channelSlug }: CasterConsoleClientProps) {
               style={{ ...inputStyle, marginTop: 4 }}
             />
           </label>
+          <label style={{ display: 'block', marginBottom: 12, fontSize: 12, color: castTokens.color.textMuted }}>
+            Recorded Replay Buffer (.scrp)
+            <input type="file" accept=".scrp,application/octet-stream" onChange={(e) => void handleReplayFileChange(e)} style={{ ...inputStyle, marginTop: 4 }} />
+          </label>
+          {selectedReplayName ? (
+            <p style={{ margin: '0 0 10px', fontSize: 12, color: castTokens.color.textSecondary }}>Ready to upload: {selectedReplayName}</p>
+          ) : null}
           <button type="button" style={buttonStyle} onClick={() => void snapReplayClip()}>
-            Snap Replay Clip
+            Upload &amp; Snap Replay Clip
           </button>
         </article>
 

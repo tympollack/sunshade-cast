@@ -1,10 +1,10 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import {
-  GUEST_INVITE_COOKIE,
   authorizeGuestCasterForChannel,
   authorizeOverlayReadOnly,
   createProducerMiddlewareClient,
   extractInviteToken,
+  getGuestInviteCookieName,
 } from './lib/authGuard';
 
 function extractRouteSlug(pathname: string, prefix: string): string | null {
@@ -31,7 +31,7 @@ export async function middleware(request: NextRequest) {
 
   if (pathname.startsWith('/console/')) {
     const channelSlug = extractRouteSlug(pathname, '/console/');
-    const inviteToken = extractInviteToken(request);
+    const inviteToken = channelSlug ? extractInviteToken(request, channelSlug) : null;
     if (inviteToken && channelSlug) {
       if (!(process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL) || !process.env.SUPABASE_SERVICE_ROLE_KEY) {
         return NextResponse.json({ error: 'Guest invite verification is not configured.' }, { status: 503 });
@@ -41,11 +41,13 @@ export async function middleware(request: NextRequest) {
         return NextResponse.json({ error: guestResult.error, reason: guestResult.reason }, { status: guestResult.status });
       }
       const response = NextResponse.next({ request });
-      response.cookies.set(GUEST_INVITE_COOKIE, inviteToken, {
+      // Path '/' allows console API routes (/api/channels/[slug]/overlay, /api/clips) to receive
+      // the HttpOnly guest credential while the cookie name isolates access to this channelSlug.
+      response.cookies.set(getGuestInviteCookieName(channelSlug), inviteToken, {
         httpOnly: true,
         sameSite: 'lax',
         secure: process.env.NODE_ENV !== 'development',
-        path: `/console/${encodeURIComponent(channelSlug)}`,
+        path: '/',
       });
       response.headers.set('x-cast-auth-mode', 'guest');
       return response;

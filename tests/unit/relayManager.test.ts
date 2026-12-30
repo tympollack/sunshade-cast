@@ -7,6 +7,7 @@ import {
   type RelayChannelStatus,
   type SpawnedRelayProcess,
 } from '../../apps/rtmp-relay/src/relayManager';
+import { buildRelayTargets, type RelayChannelRow } from '../../apps/rtmp-relay/src/lib/supabase';
 import { MockFFmpegProcess } from '../fixtures/mock-ffmpeg';
 
 const SECRET_KEY = 'live_999888777_SUPERSECRETKEY';
@@ -81,13 +82,61 @@ describe('RelayManager FFmpeg supervisor', () => {
     expect(manager.backoffDelay(3)).toBe(4_000);
     expect(manager.backoffDelay(4)).toBe(4_000);
 
-    manager.stopAll();
+    manager.stopTarget('ch-1', 'manual');
     expect(statuses[statuses.length - 1]).toBe('offline');
 
     const joinedLogs = logLines.join('\n');
     expect(joinedLogs).not.toContain(SECRET_KEY);
     expect(joinedLogs).not.toContain(OUTPUT_URL);
     expect(containsRtmpSecret(joinedLogs)).toBe(false);
+  });
+
+  it('does not overwrite channel status to offline on archive/removal, replace, or shutdown', () => {
+    const statuses: RelayChannelStatus[] = [];
+    const manager = new RelayManager({
+      watchdogIntervalMs: 0,
+      spawnProcess: () => new MockFFmpegProcess() as unknown as SpawnedRelayProcess,
+      onStatusChange: (_channelId, status) => {
+        statuses.push(status);
+      },
+    });
+
+    manager.startTarget({ channelId: 'ch-a', slug: 'arena-a', outputUrl: OUTPUT_URL, mode: 'slate' });
+    manager.syncTargets([
+      { channelId: 'ch-a', slug: 'arena-a', inputUrl: 'rtmp://origin.internal/live/arena-a', outputUrl: OUTPUT_URL, mode: 'live' },
+    ]);
+    manager.syncTargets([]); // Removed / archived upstream
+    manager.startTarget({ channelId: 'ch-b', slug: 'arena-b', outputUrl: OUTPUT_URL, mode: 'slate' });
+    manager.stopAll('shutdown');
+
+    expect(statuses).not.toContain('offline');
+  });
+
+  it('builds live targets when an input URL is configured and slate targets otherwise', async () => {
+    const rows: RelayChannelRow[] = [
+      {
+        id: 'ch-live',
+        slug: 'live-arena',
+        status: 'live',
+        twitch_channel: 'sunshade',
+        stream_key_vault_path: 'secret/live',
+        overlay_state: { ingest_input_url: 'rtmp://origin.internal/live/arena' },
+      },
+      {
+        id: 'ch-slate',
+        slug: 'slate-arena',
+        status: 'live',
+        twitch_channel: 'sunshade',
+        stream_key_vault_path: 'secret/slate',
+        overlay_state: {},
+      },
+    ];
+
+    const targets = await buildRelayTargets(rows, async () => SECRET_KEY, { defaultInputBaseUrl: undefined });
+    expect(targets).toHaveLength(2);
+    expect(targets[0]).toMatchObject({ channelId: 'ch-live', mode: 'live', inputUrl: 'rtmp://origin.internal/live/arena' });
+    expect(targets[1]).toMatchObject({ channelId: 'ch-slate', mode: 'slate' });
+    expect(targets[1]?.inputUrl).toBeUndefined();
   });
 
   it('detects stalled pipelines, escalates SIGTERM to SIGKILL, and cleans up all processes on stopAll', async () => {
