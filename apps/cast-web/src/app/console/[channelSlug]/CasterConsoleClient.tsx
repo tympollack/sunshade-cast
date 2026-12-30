@@ -91,8 +91,22 @@ export function CasterConsoleClient({ channelSlug }: CasterConsoleClientProps) {
   }, [channelSlug]);
 
   useEffect(() => {
-    void loadInvites();
-  }, [loadInvites]);
+    let active = true;
+    async function fetchInitialInvites() {
+      try {
+        const response = await fetch(`/api/channels/${encodeURIComponent(channelSlug)}/invites`, { cache: 'no-store' });
+        if (!active || !response.ok) return;
+        const body = (await response.json()) as { invites?: InviteSummary[] };
+        if (active) setInvites(Array.isArray(body.invites) ? body.invites : []);
+      } catch {
+        if (active) setInvites([]);
+      }
+    }
+    void fetchInitialInvites();
+    return () => {
+      active = false;
+    };
+  }, [channelSlug]);
 
   useEffect(() => {
     let active = true;
