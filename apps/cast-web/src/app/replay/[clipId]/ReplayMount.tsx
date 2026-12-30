@@ -3,28 +3,42 @@
 import { useEffect, useRef } from 'react';
 import { mountReplayViewer, type ReplayViewerHandle } from '@digitalcanopy/replay-viewer';
 
-export function ReplayMount({ clipId, baseUrl }: { clipId: string; baseUrl: string }) {
+interface ReplayMountProps {
+  clipId: string;
+  baseUrl: string;
+  replayKey?: string;
+  replayUrl?: string;
+}
+
+export function ReplayMount({ clipId, baseUrl, replayKey, replayUrl }: ReplayMountProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     let handle: ReplayViewerHandle | null = null;
     let cancelled = false;
-    if (!containerRef.current) return;
+    const target = containerRef.current;
+    if (!target) return;
 
-    mountReplayViewer(containerRef.current, { clipId, baseUrl, autoplay: false })
+    mountReplayViewer(target, {
+      clipId,
+      baseUrl,
+      ...(replayKey ? { replayKey } : {}),
+      ...(replayUrl ? { replayUrl } : {}),
+      autoplay: false,
+    })
       .then((viewer) => {
         if (cancelled) viewer.destroy();
         else handle = viewer;
       })
       .catch(() => {
-        if (containerRef.current) containerRef.current.textContent = 'Replay is unavailable.';
+        if (target) target.textContent = 'Replay is unavailable.';
       });
 
     return () => {
       cancelled = true;
       handle?.destroy();
     };
-  }, [clipId, baseUrl]);
+  }, [clipId, baseUrl, replayKey, replayUrl]);
 
   return <div ref={containerRef} style={{ minHeight: 320 }} />;
 }

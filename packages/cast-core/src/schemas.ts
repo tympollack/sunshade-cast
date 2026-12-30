@@ -58,6 +58,7 @@ export const broadcastClipSchema = z.object({
   duration_ms: z.number().int().positive().max(10 * 60 * 1000),
   replay_key: z.string().min(1),
   replay_url: z.string().url().nullable(),
+  is_public: z.boolean().default(true),
   metadata: z.record(z.string(), z.unknown()).default({}),
   created_at: isoTimestampSchema,
 });

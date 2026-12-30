@@ -11,6 +11,9 @@ export interface ReplayPayload {
   frames: ReplayFrame[];
 }
 
+export const PLAYBACK_RATES = [0.5, 1, 2] as const;
+export type PlaybackRate = (typeof PLAYBACK_RATES)[number];
+
 interface ReplayHeader {
   version: number;
   frameCount: number;
@@ -31,6 +34,30 @@ function parseHeader(bytes: Uint8Array): ReplayHeader {
     width: view.getUint16(16, true),
     height: view.getUint16(18, true),
   };
+}
+
+/**
+ * Selects the deterministic frame index matching an elapsed wall-clock duration
+ * scaled by the active playback speed (0.5x, 1x, or 2x).
+ */
+export function selectFrameIndexForElapsedMs(
+  frames: ReadonlyArray<Pick<ReplayFrame, 'timestampMs'>>,
+  elapsedMs: number,
+  playbackRate: PlaybackRate = 1,
+): number {
+  if (frames.length === 0) return 0;
+  const lastFrame = frames[frames.length - 1];
+  const totalDuration = Math.max(1, lastFrame?.timestampMs ?? 1);
+  const scaled = Math.max(0, elapsedMs) * playbackRate;
+  const looped = scaled >= totalDuration ? scaled % totalDuration : scaled;
+
+  let chosen = 0;
+  for (let index = 0; index < frames.length; index += 1) {
+    const frame = frames[index];
+    if (frame && frame.timestampMs <= looped) chosen = index;
+    else break;
+  }
+  return chosen;
 }
 
 /** Fetches and decodes the compact SunShade replay binary format. */
