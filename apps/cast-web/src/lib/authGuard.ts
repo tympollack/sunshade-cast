@@ -1,5 +1,5 @@
 import { createServerClient, type SetAllCookies } from '@supabase/ssr';
-import type { SupabaseClient } from '@supabase/supabase-js';
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { NextResponse, type NextRequest } from 'next/server';
 import {
   hashInviteToken,
@@ -9,7 +9,7 @@ import {
   type InviteTokenState,
 } from '@digitalcanopy/cast-core/security/inviteToken';
 import { verifyOverlaySessionToken } from '@digitalcanopy/cast-core/security/overlayToken';
-import { getSharedCookieOptions } from './supabase';
+import { getSharedCookieOptions } from './supabaseBrowser';
 
 export const GUEST_INVITE_COOKIE = 'cast_guest_invite';
 export const GUEST_INVITE_HEADER = 'x-cast-invite-token';
@@ -154,8 +154,12 @@ async function resolveDefaultGuestByHash(service: SupabaseClient, channelId: str
 }
 
 async function getDefaultServiceClient(): Promise<SupabaseClient> {
-  const { createServiceRoleClient } = await import('./supabase');
-  return createServiceRoleClient();
+  const url = process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!url || !serviceRoleKey) throw new Error('SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required.');
+  return createClient(url, serviceRoleKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
 }
 
 async function getDefaultProducerUser(request: Request) {

@@ -7,7 +7,7 @@ import {
   type NormalizedOverlayView,
   type OverlayState,
 } from '@digitalcanopy/cast-core';
-import { createSupabaseBrowserClient } from '../../../lib/supabase';
+import { createSupabaseBrowserClient } from '../../../lib/supabaseBrowser';
 import { castTokens } from '../../../lib/tokens';
 
 interface InviteSummary {
