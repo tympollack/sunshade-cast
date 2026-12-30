@@ -3,6 +3,7 @@
  */
 import { NextResponse } from 'next/server';
 import { clipRegistrationRequestSchema } from '@digitalcanopy/cast-core';
+import { authorizeConsoleAccess } from '../../../lib/authGuard';
 import { mintCastClipShortlink } from '../../../lib/linksClient';
 import { createServiceRoleClient } from '../../../lib/supabase';
 
@@ -20,6 +21,11 @@ export async function POST(request: Request) {
   }
 
   try {
+    const auth = await authorizeConsoleAccess(request, parsed.data.channelSlug, 'clip_create');
+    if (!auth.ok) {
+      return NextResponse.json({ error: auth.error }, { status: auth.status });
+    }
+
     const supabase = createServiceRoleClient();
     const { data: channel, error: channelError } = await supabase
       .schema('broadcast')
