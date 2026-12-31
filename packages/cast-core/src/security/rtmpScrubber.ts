@@ -28,10 +28,8 @@ export function scrubFfmpegStderr(stderr: string): string {
 }
 
 export function containsRtmpSecret(input: string): boolean {
-  RTMP_URL_WITH_KEY.lastIndex = 0;
-  TWITCH_STREAM_KEY.lastIndex = 0;
-  YOUTUBE_STREAM_KEY.lastIndex = 0;
-  return RTMP_URL_WITH_KEY.test(input) || TWITCH_STREAM_KEY.test(input) || YOUTUBE_STREAM_KEY.test(input);
+  const scrubbed = scrubRtmpSecrets(input);
+  return scrubbed !== input;
 }
 
 export const RTMP_REDACTED = REDACTED;

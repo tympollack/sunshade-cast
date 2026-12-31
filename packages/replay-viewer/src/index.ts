@@ -1,14 +1,19 @@
-import { loadReplay, type ReplayFrame } from './loader.js';
+import { PLAYBACK_RATES, loadReplay, selectFrameIndexForElapsedMs, type PlaybackRate, type ReplayFrame } from './loader.js';
 
 export interface ReplayViewerOptions {
   clipId: string;
   baseUrl: string;
+  replayKey?: string;
+  replayUrl?: string;
   autoplay?: boolean;
+  initialRate?: PlaybackRate;
 }
 
 export interface ReplayViewerHandle {
   play(): void;
   pause(): void;
+  setPlaybackRate(rate: PlaybackRate): void;
+  getPlaybackRate(): PlaybackRate;
   destroy(): void;
 }
 
@@ -16,12 +21,15 @@ function makeControl(label: string): HTMLButtonElement {
   const button = document.createElement('button');
   button.type = 'button';
   button.textContent = label;
-  button.style.cssText = 'font:12px system-ui;padding:4px 8px;border:1px solid #475569;background:#0f172a;color:#e2e8f0;border-radius:4px';
+  button.style.cssText = 'font:12px system-ui;padding:4px 8px;border:1px solid #475569;background:#0f172a;color:#e2e8f0;border-radius:4px;cursor:pointer';
   return button;
 }
 
-function resolveReplayUrl(baseUrl: string, clipId: string): string {
-  return `${baseUrl.replace(/\/$/, '')}/${encodeURIComponent(clipId)}.scrp`;
+function resolveReplayUrl(options: ReplayViewerOptions): string {
+  if (options.replayUrl) return options.replayUrl;
+  const trimmedBase = options.baseUrl.replace(/\/$/, '');
+  if (options.replayKey) return `${trimmedBase}/${options.replayKey.replace(/^\//, '')}`;
+  return `${trimmedBase}/${encodeURIComponent(options.clipId)}.scrp`;
 }
 
 function compileShader(gl: WebGLRenderingContext, type: number, source: string): WebGLShader {
@@ -41,20 +49,28 @@ function createWebGlRenderer(canvas: HTMLCanvasElement): (frame: ReplayFrame) =>
   const gl = canvas.getContext('webgl', { alpha: false, antialias: false, depth: false, stencil: false });
   if (!gl) throw new Error('WebGL rendering is unavailable.');
 
-  const vertex = compileShader(gl, gl.VERTEX_SHADER, `
+  const vertex = compileShader(
+    gl,
+    gl.VERTEX_SHADER,
+    `
 attribute vec2 a_position;
 varying vec2 v_uv;
 void main() {
   v_uv = vec2((a_position.x + 1.0) * 0.5, (a_position.y + 1.0) * 0.5);
   gl_Position = vec4(a_position, 0.0, 1.0);
-}`);
-  const fragment = compileShader(gl, gl.FRAGMENT_SHADER, `
+}`,
+  );
+  const fragment = compileShader(
+    gl,
+    gl.FRAGMENT_SHADER,
+    `
 precision mediump float;
 uniform sampler2D u_frame;
 varying vec2 v_uv;
 void main() {
   gl_FragColor = texture2D(u_frame, v_uv);
-}`);
+}`,
+  );
   const program = gl.createProgram();
   if (!program) throw new Error('Unable to allocate WebGL program.');
   gl.attachShader(program, vertex);
@@ -98,6 +114,8 @@ export async function mountReplayViewer(container: HTMLElement, options: ReplayV
   const canvas = document.createElement('canvas');
   const controls = document.createElement('div');
   const playButton = makeControl('Play');
+  let playbackRate: PlaybackRate = options.initialRate ?? 1;
+  const speedButton = makeControl(`${playbackRate}x`);
   const scrub = document.createElement('input');
   const status = document.createElement('span');
   const renderFrame = createWebGlRenderer(canvas);
@@ -110,14 +128,15 @@ export async function mountReplayViewer(container: HTMLElement, options: ReplayV
   scrub.value = '0';
   scrub.style.flex = '1';
   status.textContent = 'Loading replay…';
-  controls.append(playButton, scrub, status);
+  controls.append(playButton, speedButton, scrub, status);
   container.replaceChildren(canvas, controls);
 
-  const payload = await loadReplay(resolveReplayUrl(options.baseUrl, options.clipId));
+  const payload = await loadReplay(resolveReplayUrl(options));
   let playing = false;
   let frameIndex = 0;
   let raf = 0;
-  let lastPaint = 0;
+  let elapsedMediaMs = 0;
+  let lastTick = 0;
 
   canvas.width = payload.frames[0]?.width ?? 640;
   canvas.height = payload.frames[0]?.height ?? 360;
@@ -132,10 +151,14 @@ export async function mountReplayViewer(container: HTMLElement, options: ReplayV
 
   function loop(time: number): void {
     if (!playing) return;
-    if (payload.frames[frameIndex] && (lastPaint === 0 || time - lastPaint >= 33)) {
+    if (lastTick > 0) {
+      elapsedMediaMs += (time - lastTick) * playbackRate;
+    }
+    lastTick = time;
+    const nextIndex = selectFrameIndexForElapsedMs(payload.frames, elapsedMediaMs, 1);
+    if (nextIndex !== frameIndex) {
+      frameIndex = nextIndex;
       paint(frameIndex);
-      lastPaint = time;
-      frameIndex = (frameIndex + 1) % payload.frames.length;
     }
     raf = requestAnimationFrame(loop);
   }
@@ -143,21 +166,34 @@ export async function mountReplayViewer(container: HTMLElement, options: ReplayV
   function play(): void {
     if (playing || payload.frames.length === 0) return;
     playing = true;
+    lastTick = 0;
     playButton.textContent = 'Pause';
     raf = requestAnimationFrame(loop);
   }
 
   function pause(): void {
     playing = false;
+    lastTick = 0;
     playButton.textContent = 'Play';
     cancelAnimationFrame(raf);
   }
 
+  function setPlaybackRate(rate: PlaybackRate): void {
+    playbackRate = rate;
+    speedButton.textContent = `${rate}x`;
+  }
+
   playButton.addEventListener('click', () => (playing ? pause() : play()));
+  speedButton.addEventListener('click', () => {
+    const idx = PLAYBACK_RATES.indexOf(playbackRate);
+    const next = PLAYBACK_RATES[(idx + 1) % PLAYBACK_RATES.length] ?? 1;
+    setPlaybackRate(next);
+  });
   scrub.addEventListener('input', () => {
     pause();
     const ratio = Number(scrub.value) / 1000;
     frameIndex = Math.min(payload.frames.length - 1, Math.floor(ratio * payload.frames.length));
+    elapsedMediaMs = payload.frames[frameIndex]?.timestampMs ?? 0;
     paint(frameIndex);
   });
 
@@ -167,6 +203,8 @@ export async function mountReplayViewer(container: HTMLElement, options: ReplayV
   return {
     play,
     pause,
+    setPlaybackRate,
+    getPlaybackRate: () => playbackRate,
     destroy() {
       pause();
       container.replaceChildren();
@@ -174,5 +212,5 @@ export async function mountReplayViewer(container: HTMLElement, options: ReplayV
   };
 }
 
-export { decodeReplayPayload, loadReplay } from './loader.js';
-export type { ReplayPayload } from './loader.js';
+export { PLAYBACK_RATES, decodeReplayPayload, loadReplay, selectFrameIndexForElapsedMs } from './loader.js';
+export type { PlaybackRate, ReplayPayload } from './loader.js';
