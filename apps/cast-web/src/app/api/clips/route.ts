@@ -3,11 +3,21 @@
  * and mints a SunShade Links shortlink for the replay page.
  */
 import { NextResponse } from 'next/server';
-import { clipRegistrationRequestSchema } from '@digitalcanopy/cast-core';
+import { clipRegistrationRequestSchema, createLogger } from '@digitalcanopy/cast-core';
 import { authorizeConsoleAccess } from '../../../lib/authGuard';
 import { mintCastClipShortlink } from '../../../lib/linksClient';
 import { isR2UploadConfigured, isValidScrpBuffer, uploadReplayToR2 } from '../../../lib/r2ReplayUpload';
 import { createServiceRoleClient } from '../../../lib/supabase';
+
+const logger = createLogger({ service: 'sunshade-cast-web' });
+
+function resolveClipDestinationUrl(clipId: string, requestUrl: string): string {
+  const canonicalBase = process.env.NEXT_PUBLIC_CAST_URL?.trim();
+  if (canonicalBase) {
+    return `${canonicalBase.replace(/\/+$/, '')}/replay/${encodeURIComponent(clipId)}`;
+  }
+  return new URL(`/replay/${encodeURIComponent(clipId)}`, requestUrl).toString();
+}
 
 export async function POST(request: Request) {
   let json: unknown;
@@ -77,24 +87,59 @@ export async function POST(request: Request) {
         ...(uploadedReplayUrl ? { replay_url: uploadedReplayUrl } : {}),
         metadata: parsed.data.metadata,
       })
-      .select('id,title,replay_key,replay_url,created_at')
+      .select('id,title,replay_key,replay_url,metadata,created_at')
       .single();
 
-    if (clipError) {
+    if (clipError || !clip) {
+      logger.error('failed to register broadcast clip', { channelSlug: parsed.data.channelSlug, error: clipError });
       return NextResponse.json({ error: 'Unable to register broadcast clip.' }, { status: 500 });
     }
 
+    let persistedClip = clip;
     let shortlink: unknown = null;
     let shortlinkWarning: string | null = null;
     try {
-      const destinationUrl = new URL(`/replay/${clip.id}`, request.url).toString();
-      shortlink = await mintCastClipShortlink({ clipId: clip.id, destinationUrl, title: clip.title });
-    } catch {
+      const destinationUrl = resolveClipDestinationUrl(clip.id, request.url);
+      const minted = await mintCastClipShortlink({ clipId: clip.id, destinationUrl, title: clip.title });
+      shortlink = minted;
+
+      const baseMetadata =
+        clip.metadata && typeof clip.metadata === 'object' && !Array.isArray(clip.metadata)
+          ? (clip.metadata as Record<string, unknown>)
+          : parsed.data.metadata;
+      const nextMetadata: Record<string, unknown> = {
+        ...baseMetadata,
+        shortlink: {
+          id: minted.id,
+          slug: minted.slug,
+          url: minted.short_url,
+          destination_url: minted.destination_url,
+          channel_tag: minted.channel_tag,
+        },
+      };
+
+      const { data: updatedClip, error: updateError } = await supabase
+        .schema('broadcast')
+        .from('clips')
+        .update({ metadata: nextMetadata })
+        .eq('id', clip.id)
+        .select('id,title,replay_key,replay_url,metadata,created_at')
+        .single();
+
+      if (updateError || !updatedClip) {
+        logger.warn('failed to persist minted shortlink metadata on clip', { clipId: clip.id, error: updateError });
+        shortlinkWarning = 'Clip registered and shortlink minted, but persisting shortlink metadata failed.';
+      } else {
+        persistedClip = updatedClip;
+      }
+    } catch (error) {
+      logger.warn('clip shortlink minting unavailable', { clipId: clip.id, error });
       shortlinkWarning = 'Clip registered, but shortlink minting is unavailable.';
     }
 
-    return NextResponse.json({ clip, shortlink, shortlinkWarning }, { status: 201 });
-  } catch {
+    return NextResponse.json({ clip: persistedClip, shortlink, shortlinkWarning }, { status: 201 });
+  } catch (error) {
+    logger.error('clip registration request failed', { channelSlug: parsed.data.channelSlug, error });
     return NextResponse.json({ error: 'Clip registration is not configured.' }, { status: 503 });
   }
 }

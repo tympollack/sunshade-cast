@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 import { readFileSync, existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 
 const BUDGET_BYTES = 46_080;
-const bundlePath = 'dist/replay-viewer.js';
+const bundlePath = fileURLToPath(new URL('../dist/replay-viewer.js', import.meta.url));
 if (!existsSync(bundlePath)) {
   console.error('[replay-budget] dist/replay-viewer.js is missing. Run npm --workspace=packages/replay-viewer run build first.');
   process.exit(1);
