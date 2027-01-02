@@ -1,0 +1,14 @@
+.git
+.github
+node_modules
+**/node_modules
+apps/cast-web/.next
+**/dist
+.env
+.env.*
+!.env.example
+*.log
+tests
+docs
+examples
+*.md
