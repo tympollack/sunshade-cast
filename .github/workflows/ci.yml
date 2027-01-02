@@ -35,8 +35,20 @@ jobs:
       - name: Run fast unit tests
         run: npm test
 
+      - name: Verify integration test harness
+        run: npm run test:db
+
       - name: Build all workspaces
         run: npm run build
 
       - name: Enforce replay viewer budget
         run: npm run check:replay-budget
+
+  relay-docker:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Build rtmp-relay container image
+        run: docker build -f apps/rtmp-relay/Dockerfile -t sunshade-cast-relay:ci .
